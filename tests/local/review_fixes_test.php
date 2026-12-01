@@ -217,6 +217,9 @@ final class review_fixes_test extends \advanced_testcase {
 
     public function test_a_failing_check_is_recorded_and_the_sweep_moves_on(): void {
         global $CFG, $DB;
+        // On PostgreSQL every test otherwise runs inside a transaction (advanced_testcase), so
+        // is_transaction_started() below would be true whatever the code does. Cron has no outer transaction.
+        $this->preventResetByRollback();
         $second = $this->getDataGenerator()->create_and_enrol($this->course, 'student');
         $this->absent_and_done((int) $this->learner->id);
         $this->absent_and_done((int) $second->id);
