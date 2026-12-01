@@ -86,10 +86,11 @@ if ($action === 'resume') {
     if (!$session || !\local_attendancecatchup\local\attendance_adapter::can_take($session, (int) $USER->id)) {
         throw new moodle_exception('error:cannottake', 'local_attendancecatchup', $reporturl);
     }
+    $wasexcluded = engine::is_excluded((int) $map->sessionid, $userid);
     engine::resume($map, $userid, (int) $USER->id);
     redirect(
         $reporturl,
-        get_string('resumedone', 'local_attendancecatchup', s($learnername)),
+        get_string($wasexcluded ? 'exclusionremoved' : 'resumedone', 'local_attendancecatchup', s($learnername)),
         null,
         \core\output\notification::NOTIFY_SUCCESS
     );

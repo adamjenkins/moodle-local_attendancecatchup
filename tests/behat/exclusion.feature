@@ -45,7 +45,8 @@ Feature: Staff exclude a learner from catch-up automation and resume it later
     And I press "Exclude"
     And I should see "Student One is now excluded from automation for this session. Their attendance was not changed."
     And I should see "Excluded: Medical note agreed with the learner" in the "Student One" "table_row"
-    And "Resume automation" "button" should exist in the "Student One" "table_row"
+    And "Remove exclusion" "button" should exist in the "Student One" "table_row"
+    And "Resume automation" "button" should not exist in the "Student One" "table_row"
     And "Exclude from automation" "link" should not exist in the "Student One" "table_row"
     And "Exclude from automation" "link" should exist in the "Student Two" "table_row"
     # Both learners complete the work; automation runs by event and by schedule.
@@ -61,9 +62,9 @@ Feature: Staff exclude a learner from catch-up automation and resume it later
     And I should see "Caught up (C)" in the "Student Two" "table_row"
     And "student1" should have the attendance status "A" in session "Week 6 class"
     And "student2" should have the attendance status "C" in session "Week 6 class"
-    # Resume: the next run judges the learner on their current status.
-    And I press "Resume automation"
-    And I should see "Automation resumed for Student One. They will be checked again on the next run."
+    # Remove the exclusion: the next run judges the learner on their current status.
+    And I press "Remove exclusion"
+    And I should see "Exclusion removed for Student One. Automation checks them again on the next run, but it still never reapplies a change that a person reversed."
     And I should not see "Excluded: Medical note agreed with the learner" in the "Student One" "table_row"
     And "Exclude from automation" "link" should exist in the "Student One" "table_row"
     And I run the scheduled task "\local_attendancecatchup\task\reconcile_all"

@@ -38,7 +38,8 @@ use local_attendancecatchup\output\ui_helper;
 
 $courseid = required_param('id', PARAM_INT);
 $sourceid = optional_param('source', 0, PARAM_INT);
-$targetlist = optional_param('targets', '', PARAM_SEQUENCE);
+// Not "targets": step 1 posts targets[<sessionid>] as an array, which optional_param() refuses to clean.
+$targetlist = optional_param('targetids', '', PARAM_SEQUENCE);
 
 $course = get_course($courseid);
 require_login($course);
@@ -89,7 +90,7 @@ if (!$sourceid || !isset($mapped[$sourceid]) || !$targets) {
     }
     if ($data = $form->get_data()) {
         $selected = bulk_select_form::selected_targets((array) $data, $labels, (int) $data->source);
-        redirect(new moodle_url($baseurl, ['source' => (int) $data->source, 'targets' => implode(',', $selected)]));
+        redirect(new moodle_url($baseurl, ['source' => (int) $data->source, 'targetids' => implode(',', $selected)]));
     }
 
     echo $OUTPUT->header();
@@ -123,7 +124,7 @@ foreach ($targets as $tid) {
     ];
 }
 
-$reviewurl = new moodle_url($baseurl, ['source' => $sourceid, 'targets' => implode(',', $targets)]);
+$reviewurl = new moodle_url($baseurl, ['source' => $sourceid, 'targetids' => implode(',', $targets)]);
 $form = new bulk_review_form($reviewurl, ['catalogue' => $catalogue, 'targets' => $targetdata]);
 
 $defaults = [];

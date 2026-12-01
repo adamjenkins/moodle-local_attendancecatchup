@@ -99,6 +99,7 @@ $PAGE->set_title($title . moodle_page::TITLE_SEPARATOR . format_string($course->
 $PAGE->set_heading(format_string($course->fullname, true, ['context' => $context]));
 
 $canoverride = has_capability('local/attendancecatchup:manageoverrides', $context);
+$cantake = [];
 
 echo $OUTPUT->header();
 echo $OUTPUT->heading($title, 2);
@@ -331,14 +332,34 @@ if ($view === 'audit') {
             $a = (object) ['name' => $row->fullname, 'session' => $row->sessionlabel ?: $row->sessiondate];
             $overrideparams = ['id' => $course->id, 'sessionid' => $row->sessionid, 'userid' => $row->userid];
             if ($row->canresume) {
-                $button = new single_button(
-                    new moodle_url('/local/attendancecatchup/override.php', $overrideparams + ['action' => 'resume']),
-                    get_string('resumeautomation', 'local_attendancecatchup'),
-                    'post',
-                    single_button::BUTTON_SECONDARY,
-                    ['aria-label' => get_string('resumeautomationfor', 'local_attendancecatchup', $a)]
-                );
-                $cells[] = $OUTPUT->render($button);
+                // Both actions give automation back, so they need the right to take attendance for the session.
+                if (!array_key_exists((int) $row->sessionid, $cantake)) {
+                    $rowsession = \local_attendancecatchup\local\attendance_adapter::get_session((int) $row->sessionid);
+                    $cantake[(int) $row->sessionid] = $rowsession
+                        && \local_attendancecatchup\local\attendance_adapter::can_take($rowsession, (int) $USER->id);
+                }
+                if (!$cantake[(int) $row->sessionid]) {
+                    $cells[] = '';
+                } else if ($row->excluded) {
+                    $button = new single_button(
+                        new moodle_url('/local/attendancecatchup/override.php', $overrideparams + ['action' => 'resume']),
+                        get_string('removeexclusion', 'local_attendancecatchup'),
+                        'post',
+                        single_button::BUTTON_SECONDARY,
+                        ['aria-label' => get_string('removeexclusionfor', 'local_attendancecatchup', $a)]
+                    );
+                    $cells[] = $OUTPUT->render($button);
+                } else {
+                    $button = new single_button(
+                        new moodle_url('/local/attendancecatchup/override.php', $overrideparams + ['action' => 'resume']),
+                        get_string('resumeautomation', 'local_attendancecatchup'),
+                        'post',
+                        single_button::BUTTON_SECONDARY,
+                        ['aria-label' => get_string('resumeautomationfor', 'local_attendancecatchup', $a)]
+                    );
+                    $cells[] = $OUTPUT->render($button)
+                        . html_writer::div(s(get_string('resumeautomationwarning', 'local_attendancecatchup')), 'small');
+                }
             } else {
                 $cells[] = html_writer::link(
                     new moodle_url('/local/attendancecatchup/override.php', $overrideparams + ['action' => 'exclude']),

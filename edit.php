@@ -114,6 +114,17 @@ if ($data = $form->get_data()) {
     if ($map && (int) $saved->version > $oldversion && ui_helper::older_changes_count($saved) > 0) {
         \core\notification::add(get_string('ui:olderchanges', $component), \core\output\notification::NOTIFY_INFO);
     }
+    if (!empty($saved->enabled) && empty($saved->confirmed) && !attendance_adapter::has_ended($session)) {
+        // A session still to come is left unconfirmed only when the saver may not take attendance for it.
+        redirect($indexurl, get_string('ui:savedneedstake', $component), null, \core\output\notification::NOTIFY_WARNING);
+    }
+    if (
+        !empty($saved->enabled) && empty($saved->confirmed)
+            && !has_capability('local/attendancecatchup:reconcile', $context)
+    ) {
+        // Someone with the reconcile capability (and the right to take attendance) has to review it.
+        redirect($indexurl, get_string('ui:savedneedsreviewother', $component), null, \core\output\notification::NOTIFY_WARNING);
+    }
     if (!empty($saved->enabled) && empty($saved->confirmed)) {
         // No silent backfill: the session has ended, so automation waits for a reviewed run.
         redirect(

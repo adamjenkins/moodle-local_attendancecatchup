@@ -55,6 +55,8 @@ class engine {
     public const WOULDCHANGE = 'wouldchange';
     /** The shared session lock was busy; the next run retries. */
     public const LOCKED = 'locked';
+    /** The check threw (logged); the learner goes to the back of the sweep and is retried later. */
+    public const ERROR = 'error';
     /** This plugin changed Absent to Caught Up. */
     public const CAUGHTUP = 'caughtup';
     /** Someone changed the status after this plugin did; their decision stands and is never reverted. */
@@ -116,6 +118,13 @@ class engine {
             $result->outcome = self::INELIGIBLE;
             return self::finish($map, $userid, $result, $dryrun);
         }
+        if (attendance_adapter::count_logs((int) $map->sessionid, $userid) > 1) {
+            // Table attendance_log has no unique index, and save_log() would update whichever duplicate the database
+            // returns last (get_session_log() has no ORDER BY): never write when the target row is ambiguous.
+            $result->outcome = self::INVALID;
+            $result->reason = [['duplicatelog', null]];
+            return self::finish($map, $userid, $result, $dryrun);
+        }
         $log = attendance_adapter::get_log((int) $map->sessionid, $userid);
         if (!$log) {
             $result->outcome = self::UNMARKED;
@@ -129,7 +138,10 @@ class engine {
         // 2. Earlier changes by this plugin: detect a human decision since, or evidence that went away.
         $state = self::get_state((int) $map->sessionid, $userid);
         if ($state && !empty($state->appliedlogid)) {
-            if ($state->outcome === self::SUPERSEDED || (int) $log->statusid !== (int) $map->targetstatusid) {
+            // The status this plugin set (the mapping's target may have been edited since).
+            $applied = (int) ($DB->get_field('local_attendancecatchup_log', 'newstatusid', ['id' => $state->appliedlogid])
+                ?: $map->targetstatusid);
+            if ($state->outcome === self::SUPERSEDED || (int) $log->statusid !== $applied) {
                 // Someone else changed the status since (a teacher, an import). Their decision wins.
                 $result->outcome = self::SUPERSEDED;
                 if (!$dryrun && $state->outcome !== self::SUPERSEDED) {
@@ -137,7 +149,7 @@ class engine {
                         $map,
                         $userid,
                         'superseded',
-                        (int) $map->targetstatusid,
+                        $applied,
                         (int) $log->statusid,
                         null,
                         $initiator,
@@ -200,6 +212,25 @@ class engine {
             return self::finish($map, $userid, $result, $dryrun);
         }
         try {
+            // Re-read everything a concurrent change could have altered since this run loaded it: the mapping
+            // (switched off, edited, version raised), an exclusion added a moment ago, and the learner's row.
+            $fresh = mapping::get((int) $map->id);
+            $stillon = $fresh && ($initiator === self::INITIATOR_MANUAL ? !empty($fresh->enabled) && empty($fresh->relink)
+                : mapping::is_automatic($fresh));
+            if (!$stillon || (int) $fresh->version !== (int) $map->version) {
+                // The setup changed: decide again on the next run with the new setup.
+                $result->outcome = self::PENDING;
+                return self::finish($fresh ?: $map, $userid, $result, $dryrun);
+            }
+            if (self::is_excluded((int) $map->sessionid, $userid)) {
+                $result->outcome = self::EXCLUDED;
+                return self::finish($map, $userid, $result, $dryrun);
+            }
+            if (attendance_adapter::count_logs((int) $map->sessionid, $userid) > 1) {
+                $result->outcome = self::INVALID;
+                $result->reason = [['duplicatelog', null]];
+                return self::finish($map, $userid, $result, $dryrun);
+            }
             $log = attendance_adapter::get_log((int) $map->sessionid, $userid);
             if (!$log || (int) $log->statusid !== (int) $map->sourcestatusid) {
                 // Changed while we were checking: a concurrent decision wins.
@@ -392,10 +423,14 @@ class engine {
     }
 
     /**
-     * Give automation back a learner it had stopped for: lift an exclusion, or resume after a superseded change.
+     * Give automation back a learner it had stopped for.
      *
-     * The learner is checked again at once; a status a teacher set since is still never overwritten
-     * unless it is the mapping's Absent status again.
+     * Two different staff actions, chosen by the learner's situation:
+     * - Excluded: the exclusion is lifted (audit "included"). Everything else is kept, including the memory of a
+     *   change this plugin made and a person reversed afterwards, so a reversal is still never reapplied.
+     * - Not excluded (superseded or flagged): automation resumes for real (audit "resumed", brief question 8): the
+     *   earlier change is forgotten and the learner is judged on their current status only. If a person set them
+     *   back to the Absent status, the next check may change them to Caught Up again.
      *
      * @param stdClass $map
      * @param int $userid
@@ -405,10 +440,14 @@ class engine {
     public static function resume(stdClass $map, int $userid, int $actorid, string $reason = ''): void {
         global $DB;
         $excluded = self::is_excluded((int) $map->sessionid, $userid);
-        $DB->delete_records('local_attendancecatchup_excl', ['sessionid' => (int) $map->sessionid, 'userid' => $userid]);
         $state = self::get_state((int) $map->sessionid, $userid);
-        if ($state && ($state->outcome === self::SUPERSEDED || $state->outcome === self::EXCLUDED || $state->flag)) {
-            // Forget the earlier change so the learner is judged on their current status only.
+        if ($excluded) {
+            $DB->delete_records('local_attendancecatchup_excl', ['sessionid' => (int) $map->sessionid, 'userid' => $userid]);
+            if ($state) {
+                $state->outcome = self::PENDING;
+                $DB->update_record('local_attendancecatchup_state', $state);
+            }
+        } else if ($state && ($state->outcome === self::SUPERSEDED || $state->flag)) {
             $state->appliedlogid = 0;
             $state->outcome = self::PENDING;
             $state->flag = null;
@@ -434,9 +473,47 @@ class engine {
     ): array {
         $results = [];
         foreach (attendance_adapter::get_marked_userids((int) $map->sessionid) as $userid) {
-            $results[$userid] = self::process($map, $userid, $dryrun, $initiator, $actorid);
+            $results[$userid] = self::process_safely($map, $userid, $dryrun, $initiator, $actorid);
         }
         return $results;
+    }
+
+    /**
+     * process(), but a failure for one learner is recorded and does not stop the caller's loop.
+     *
+     * The failed check's transaction has already been rolled back by process(). The learner's state gets
+     * outcome ERROR and a new lastchecked, so a learner whose check keeps failing moves to the back of the
+     * scheduled sweep instead of heading every batch.
+     *
+     * @param stdClass $map
+     * @param int $userid
+     * @param bool $dryrun
+     * @param string $initiator
+     * @param int $actorid
+     * @return stdClass the result; outcome ERROR on a failure
+     */
+    public static function process_safely(
+        stdClass $map,
+        int $userid,
+        bool $dryrun = false,
+        string $initiator = self::INITIATOR_AUTO,
+        int $actorid = 0
+    ): stdClass {
+        try {
+            return self::process($map, $userid, $dryrun, $initiator, $actorid);
+        } catch (\Throwable $e) {
+            debugging('local_attendancecatchup: ' . $e->getMessage(), DEBUG_DEVELOPER);
+            $result = (object) ['outcome' => self::ERROR, 'flag' => null, 'reason' => [['exception', null]],
+                'check' => null, 'changed' => false];
+            if (!$dryrun) {
+                try {
+                    self::finish($map, $userid, $result, false);
+                } catch (\Throwable $e2) {
+                    debugging('local_attendancecatchup: ' . $e2->getMessage(), DEBUG_DEVELOPER);
+                }
+            }
+            return $result;
+        }
     }
 
     /**
@@ -454,7 +531,8 @@ class engine {
                  WHERE r.cmid = :cmid AND m.enabled = 1 AND m.confirmed = 1 AND m.relink = 0";
         $results = [];
         foreach ($DB->get_records_sql($sql, ['cmid' => $cmid]) as $map) {
-            $results[$map->id] = self::process($map, $userid);
+            // One failing mapping must not stop the others; the scheduled sweep retries it.
+            $results[$map->id] = self::process_safely($map, $userid);
         }
         return $results;
     }
@@ -499,12 +577,8 @@ class engine {
             if (!$maps[$row->mapid]) {
                 continue;
             }
-            try {
-                self::process($maps[$row->mapid], (int) $row->userid);
-            } catch (\Throwable $e) {
-                // One learner's failure must not stop the sweep; the next run retries.
-                debugging('local_attendancecatchup: ' . $e->getMessage(), DEBUG_DEVELOPER);
-            }
+            // One learner's failure must not stop the sweep; it is recorded and retried later.
+            self::process_safely($maps[$row->mapid], (int) $row->userid);
         }
         return count($done);
     }

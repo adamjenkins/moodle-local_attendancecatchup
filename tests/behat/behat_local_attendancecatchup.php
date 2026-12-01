@@ -114,6 +114,52 @@ class behat_local_attendancecatchup extends behat_base {
     }
 
     /**
+     * Set a field of the bulk setup screen that belongs to one session, finding the session by its description.
+     *
+     * "source" is the session to copy from (step 1), "target" its "copy to" box (step 1), "save" the session's
+     * "Save this session's setup" box and "enabled" its automation switch (step 2). Session labels show the date
+     * and week, not the description, so the fields are located by session id.
+     *
+     * @When /^I set the catch-up bulk "(source|target|save|enabled)" field of session "([^"]*)" to "([^"]*)"$/
+     *
+     * @param string $field source, target, save or enabled
+     * @param string $session the session description
+     * @param string $value the value, as for "I set the field" (ignored for "source")
+     */
+    public function i_set_the_catch_up_bulk_field_of_session_to(string $field, string $session, string $value): void {
+        $sessionid = $this->get_session_id($session);
+        $ids = [
+            'source' => ['id_source', (string) $sessionid],
+            'target' => ['id_targets_' . $sessionid, $value],
+            'save' => ['id_s' . $sessionid . '_save', $value],
+            'enabled' => ['id_s' . $sessionid . '_enabled', $value],
+        ];
+        [$id, $setvalue] = $ids[$field];
+        $this->execute('behat_forms::i_set_the_field_to', [$id, $setvalue]);
+    }
+
+    /**
+     * Check whether an activity is ticked as required in one session's proposed setup on the bulk review screen.
+     *
+     * @Then /^the catch-up bulk "required" field of "([^"]*)" in session "([^"]*)" matches "([^"]*)"$/
+     *
+     * @param string $activity the activity name, exactly as listed on the form
+     * @param string $session the session description
+     * @param string $value the expected value, as for "the field ... matches value"
+     */
+    public function the_catch_up_bulk_required_field_matches(string $activity, string $session, string $value): void {
+        $prefix = 's' . $this->get_session_id($session) . '_req[';
+        $name = behat_context_helper::escape($activity);
+        $xpath = "//input[@type='checkbox'][starts-with(@name, '{$prefix}')]" .
+            "[@id = //label[normalize-space(.) = {$name}]/@for]";
+        $checkbox = $this->find('xpath', $xpath, new ExpectationException(
+            'The proposed setup of "' . $session . '" lists no activity "' . $activity . '"',
+            $this->getSession()
+        ));
+        $this->execute('behat_forms::the_field_matches_value', [(string) $checkbox->getAttribute('id'), $value]);
+    }
+
+    /**
      * Open a catch-up page directly and check that the current user is refused with the capability error.
      *
      * Every step is followed by a check for exceptions on the page, so this step checks the error itself

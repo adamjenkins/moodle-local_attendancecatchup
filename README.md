@@ -127,8 +127,13 @@ setup to start working without a review.
 ### Manual overrides
 
 Staff with the override capability can **exclude** a learner from automation for one session, with a reason. An
-exclusion changes no marks; it only stops automation for that learner and session. **Resume automation** removes it,
-and the next check judges the learner on their current mark. Both are recorded in the audit.
+exclusion changes no marks; it only stops automation for that learner and session. **Remove exclusion** lifts it; the
+plugin still remembers a change of its own that a person reversed, and never reapplies it.
+
+When a person changed a learner's Caught up mark after the plugin set it (shown as "Changed by staff after catch-up"),
+or a review flag is shown, **Resume automation** gives the learner back to automation for real: the earlier change is
+forgotten, and if the learner is Absent again with the work done, the next check changes them to Caught up again.
+Both actions need the right to take attendance for the session, and both are recorded in the audit.
 
 ## Report and CSV
 
@@ -196,6 +201,17 @@ overwrites the course configuration. An import into an existing course without t
   description with "No description" and rewrites embedded file links, and then writes that back to the session. So any
   save, including one by this plugin, can store "No description" or absolute file URLs in a session's description.
   This is upstream behaviour in mod_attendance, not specific to this plugin.
+- **Attendance's Take page takes no lock.** This plugin and local_attendancezoomimport share a lock for their writes,
+  and re-read the learner's record inside it. A teacher's save on the Take page that lands in the milliseconds between
+  that re-read and the write can be overwritten. The window is very small.
+- **Duplicate attendance records.** If a learner has more than one record for a session (Attendance allows it), the
+  plugin does not change either of them and reports the problem until the duplicate is removed in Attendance.
+- **The scheduled check keeps rechecking.** Every Absent learner of every enabled setup is checked again in turn, least
+  recently checked first, in batches (site setting "Learners per scheduled run"). On very large sites, lower the batch
+  size or the task frequency.
+- **Two checks at once.** An event-driven check and the scheduled check can meet on the same learner. Attendance is
+  safe (shared lock, re-read). The catch-up state can show "Not absent" over "Caught up" until the next check, and
+  two first-time checks of one learner can collide and are retried.
 
 ## Licence
 

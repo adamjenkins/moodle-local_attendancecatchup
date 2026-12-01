@@ -138,8 +138,9 @@ class attendance_adapter {
     /**
      * The learner's attendance_log row for a session, or null when unmarked.
      *
-     * attendance_log has no unique index on (sessionid, studentid); with duplicates the newest row is used,
-     * which is the row the Take page shows (get_session_log() keys by studentid, last row wins).
+     * attendance_log has no unique index on (sessionid, studentid). With duplicates, which row the Take page
+     * shows and save_log() updates is undefined (get_session_log() has no ORDER BY), so the engine checks
+     * count_logs() first and never writes when there is more than one row.
      *
      * @param int $sessionid
      * @param int $userid
@@ -149,6 +150,18 @@ class attendance_adapter {
         global $DB;
         $rows = $DB->get_records('attendance_log', ['sessionid' => $sessionid, 'studentid' => $userid], 'id DESC', '*', 0, 1);
         return $rows ? reset($rows) : null;
+    }
+
+    /**
+     * How many attendance_log rows a learner has for a session (more than one is a duplicate upstream allows).
+     *
+     * @param int $sessionid
+     * @param int $userid
+     * @return int
+     */
+    public static function count_logs(int $sessionid, int $userid): int {
+        global $DB;
+        return $DB->count_records('attendance_log', ['sessionid' => $sessionid, 'studentid' => $userid]);
     }
 
     /**
@@ -170,8 +183,14 @@ class attendance_adapter {
     /**
      * Whether Attendance itself lists the learner for this session.
      *
-     * Mirrors mod_attendance_structure::get_users(): enrolled with mod/attendance:canbelisted in the
-     * activity, and, for a group session, a member of that group. Temporary users are not eligible.
+     * Mirrors mod_attendance_structure::get_users() (classes/structure.php:879-1000, both branches), checked at the
+     * time of processing:
+     * - Activity without a grouping: get_enrolled_users() with mod/attendance:canbelisted and the session's group.
+     *   Every enrolment status counts, as on the Take page, which lists suspended, expired and not-yet-started
+     *   enrolments and only flags them. A learner enrolled after the session who has an Absent row is eligible.
+     * - Activity with a grouping: get_users_by_capability() (role-based, no enrolment needed, no admin bypass)
+     *   restricted to the session's group, or to the grouping's groups; a grouping without groups restricts nothing.
+     * - Temporary users (attendance_tempusers) are never eligible: they cannot complete activities.
      *
      * @param stdClass $session
      * @param \cm_info $cm
@@ -180,17 +199,27 @@ class attendance_adapter {
      */
     public static function is_eligible(stdClass $session, \cm_info $cm, int $userid): bool {
         $context = context_module::instance($cm->id);
-        if (!is_enrolled($context, $userid, 'mod/attendance:canbelisted', true)) {
+        if (!empty($cm->groupingid)) {
+            if (!has_capability('mod/attendance:canbelisted', $context, $userid, false)) {
+                return false;
+            }
+            $groupids = !empty($session->groupid) ? [(int) $session->groupid]
+                : array_keys(groups_get_all_groups($cm->course, 0, $cm->groupingid, 'g.id'));
+            if (!$groupids) {
+                return true;
+            }
+            foreach ($groupids as $groupid) {
+                if (groups_is_member((int) $groupid, $userid)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        if (!is_enrolled($context, $userid, 'mod/attendance:canbelisted', false)) {
             return false;
         }
         if (!empty($session->groupid) && !groups_is_member((int) $session->groupid, $userid)) {
             return false;
-        }
-        if (empty($session->groupid) && !empty($cm->groupingid)) {
-            $groups = groups_get_all_groups($cm->course, $userid, $cm->groupingid, 'g.id');
-            if (!$groups) {
-                return false;
-            }
         }
         return true;
     }
@@ -208,14 +237,16 @@ class attendance_adapter {
             return false;
         }
         $context = context_module::instance($cm->id);
-        // As mod_attendance's take.php: the take capability, and for a group session a group the user may see.
+        // As mod_attendance's take.php:51-65 (both branches): the activity must be available to the user
+        // (require_login($course, true, $cm)), the take capability, and for a group session a group from
+        // groups_get_activity_allowed_groups() unless the user has accessallgroups, whatever the group mode.
+        if (!\core_availability\info_module::is_user_visible($cm, $userid)) {
+            return false;
+        }
         if (!has_capability('mod/attendance:takeattendances', $context, $userid)) {
             return false;
         }
-        if (
-            !empty($session->groupid) && !has_capability('moodle/site:accessallgroups', $context, $userid)
-                && (int) groups_get_activity_groupmode($cm) === SEPARATEGROUPS
-        ) {
+        if (!empty($session->groupid) && !has_capability('moodle/site:accessallgroups', $context, $userid)) {
             $allowed = groups_get_activity_allowed_groups($cm, $userid);
             if (!isset($allowed[(int) $session->groupid])) {
                 return false;

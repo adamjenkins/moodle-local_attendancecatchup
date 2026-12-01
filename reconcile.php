@@ -129,6 +129,7 @@ if ($apply) {
     $unchanged = 0;
     $failed = 0;
     $confirmed = 0;
+    $partial = 0;
     $skipped = [];
     $postedmaps = array_filter(array_map('intval', explode(',', optional_param('maps', '', PARAM_SEQUENCE))));
     foreach ($postedmaps as $pmapid) {
@@ -163,8 +164,14 @@ if ($apply) {
                 debugging('local_attendancecatchup: ' . $e->getMessage(), DEBUG_DEVELOPER);
             }
         }
-        mapping::confirm((int) $map->id);
-        $confirmed++;
+        // Automation may take over only after a review of EVERY learner it would act on: a user limited to some
+        // groups has reviewed only those, so the setup stays unconfirmed for someone who can see everyone.
+        if ($visibility->can_see_all(array_keys($marked))) {
+            mapping::confirm((int) $map->id);
+            $confirmed++;
+        } else {
+            $partial++;
+        }
     }
     $message = get_string('ui:reconcile:applied', $component, (object) [
         'changed' => $changed,
@@ -174,6 +181,9 @@ if ($apply) {
     ]);
     if ($skipped) {
         $message .= ' ' . get_string('ui:reconcile:appliedskipped', $component, count($skipped));
+    }
+    if ($partial) {
+        $message .= ' ' . get_string('ui:reconcile:notconfirmedgroups', $component, $partial);
     }
     redirect($pageurl, $message, null, $failed ? \core\output\notification::NOTIFY_WARNING
         : \core\output\notification::NOTIFY_SUCCESS);

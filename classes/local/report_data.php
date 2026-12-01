@@ -272,7 +272,7 @@ class report_data {
         foreach (
             [engine::PENDING, engine::INCOMPLETE, engine::CAUGHTUP, engine::EXCLUDED, engine::SUPERSEDED,
                 engine::PASTDEADLINE, engine::TIMINGREVIEW, engine::INVALID, engine::NOTABSENT, engine::NOTENDED,
-                engine::INELIGIBLE, engine::UNMARKED, engine::LOCKED] as $outcome
+                engine::INELIGIBLE, engine::UNMARKED, engine::LOCKED, engine::ERROR] as $outcome
         ) {
             $options[$outcome] = get_string('outcome:' . $outcome, 'local_attendancecatchup');
         }
@@ -293,7 +293,22 @@ class report_data {
     }
 
     /**
-     * Whether the viewer may see a learner at all (group visibility).
+     * Whether the viewer may see every one of these learners (group visibility).
+     *
+     * @param int[] $userids
+     * @return bool
+     */
+    public function can_see_all(array $userids): bool {
+        foreach ($userids as $userid) {
+            if (!$this->can_see_user((int) $userid)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Whether the viewer may see a learner at all (separate groups: only learners in the viewer's own groups).
      *
      * @param int $userid
      * @return bool
@@ -503,8 +518,8 @@ class report_data {
             return get_string('unknownstatus', 'local_attendancecatchup', $statusid);
         }
         return get_string('statuslabel', 'local_attendancecatchup', (object) [
-            'acronym' => $status->acronym,
-            'description' => $status->description,
+            'acronym' => self::plain(format_string($status->acronym, true, ['context' => $this->context])),
+            'description' => self::plain(format_string($status->description, true, ['context' => $this->context])),
         ]);
     }
 
@@ -726,7 +741,7 @@ class report_data {
      * @return array
      */
     public static function export_row(stdClass $row): array {
-        return [
+        return array_map([self::class, 'safe_cell'], [
             $row->userid,
             $row->fullname,
             $row->sessionid,
@@ -744,7 +759,23 @@ class report_data {
             $row->exclby,
             $row->excltime,
             $row->earlierversiontext,
-        ];
+        ]);
+    }
+
+    /**
+     * One download cell, neutralised against spreadsheet formula injection.
+     *
+     * A text that a spreadsheet would read as a formula (starting with =, +, -, @, a tab or a carriage return)
+     * gets a leading apostrophe, as local_attendancezoomimport and mod_trackedvideo do. Numbers are left alone.
+     *
+     * @param mixed $value
+     * @return mixed
+     */
+    public static function safe_cell($value) {
+        if (!is_string($value) || $value === '' || is_numeric($value)) {
+            return $value;
+        }
+        return preg_match('/^[=+\-@\t\r]/', $value) ? "'" . $value : $value;
     }
 
     /**
@@ -938,7 +969,7 @@ class report_data {
      * @return array
      */
     public static function export_audit_row(stdClass $row): array {
-        return [
+        return array_map([self::class, 'safe_cell'], [
             $row->userid,
             $row->fullname,
             $row->sessionid,
@@ -953,7 +984,7 @@ class report_data {
             $row->actorname,
             $row->reason,
             $row->timetext,
-        ];
+        ]);
     }
 
     /**
@@ -1025,6 +1056,9 @@ class report_data {
                 $outcome = get_string('myremaining', 'local_attendancecatchup', $remaining);
             } else if ($state && $state->outcome === engine::PASTDEADLINE) {
                 $outcome = get_string('outcome:pastdeadline', 'local_attendancecatchup');
+            } else if (!mapping::is_automatic($map)) {
+                // Requirements met, but automation is not running for this session yet: staff review it first.
+                $outcome = get_string('myallmetreview', 'local_attendancecatchup');
             } else {
                 $outcome = get_string('myallmet', 'local_attendancecatchup');
             }
@@ -1035,8 +1069,8 @@ class report_data {
                 'weektext' => $session->weektext,
                 'label' => $session->label,
                 'status' => $status ? get_string('statuslabel', 'local_attendancecatchup', (object) [
-                    'acronym' => $status->acronym,
-                    'description' => $status->description,
+                    'acronym' => self::plain(format_string($status->acronym)),
+                    'description' => self::plain(format_string($status->description)),
                 ]) : get_string('unknownstatus', 'local_attendancecatchup', (int) $log->statusid),
                 'deadline' => (int) $map->deadline,
                 'deadlinetext' => $map->deadline ? userdate((int) $map->deadline) : '',
